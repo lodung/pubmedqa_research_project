@@ -1,3 +1,9 @@
-Bài 2 'Jin et al' - PubmedQA.pdf
-data/ori_pqaa.json
-data/ori_pqau.json
+# Virtual environment
+.venv/
+
+# Downloaded models & checkpoints
+pretrained_models/
+checkpoints/
+
+# Temporary / Scratch
+trash/
