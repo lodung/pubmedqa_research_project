@@ -9,6 +9,7 @@ from collections import Counter
 from collections.abc import Mapping
 from itertools import islice
 from pathlib import Path
+import random
 import re
 import sys
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -170,7 +171,7 @@ class PubMedQADataset(Dataset):
             text_pair=second_text,
             max_length=self.max_length,
             padding="max_length" if self.padding else False,
-            truncation="longest_first",
+            truncation="only_second",
             return_tensors="pt",
         )
 
@@ -327,6 +328,37 @@ def build_train_val_dataloaders(
             )
 
     return train_loader, val_loader
+
+
+def stratified_split_pubmedqa(
+    data_path_or_dict: Union[str, Path, Dict[str, Any]],
+    val_ratio: float = 0.1,
+    seed: int = 42,
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Chia phan tang (stratified) tap PubMedQA thanh (train_dict, val_dict) theo final_decision."""
+    if isinstance(val_ratio, bool) or not isinstance(val_ratio, (int, float)) or not (0.0 < val_ratio < 1.0):
+        raise ValueError(f"val_ratio phai nam trong (0.0, 1.0), nhan duoc: {val_ratio!r}")
+
+    raw_data = load_pubmedqa_raw_data(data_path_or_dict)
+    by_label: Dict[Any, List[str]] = {}
+    for pmid, info in raw_data.items():
+        if not isinstance(info, dict):
+            raise ValueError(f"Du lieu cua PMID {pmid!r} phai la dict.")
+        by_label.setdefault(info.get("final_decision"), []).append(pmid)
+
+    rng = random.Random(seed)
+    train_data: Dict[str, Any] = {}
+    val_data: Dict[str, Any] = {}
+    for pmids in by_label.values():
+        shuffled = list(pmids)
+        rng.shuffle(shuffled)
+        n_val = max(1, int(round(len(shuffled) * val_ratio))) if len(shuffled) >= 2 else 0
+        for pmid in shuffled[:n_val]:
+            val_data[pmid] = raw_data[pmid]
+        for pmid in shuffled[n_val:]:
+            train_data[pmid] = raw_data[pmid]
+
+    return train_data, val_data
 
 
 if __name__ == "__main__":

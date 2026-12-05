@@ -334,10 +334,11 @@ def predict(
         probs = F.softmax(logits.float(), dim=-1)
         confidences, pred_ids = torch.max(probs, dim=-1)
 
-        for pmid, pred_id, conf in zip(
+        for pmid, pred_id, conf, prob_vec in zip(
             raw_batch["pmid"],
             pred_ids.cpu().tolist(),
             confidences.cpu().tolist(),
+            probs.cpu().tolist(),
         ):
             results.append(
                 {
@@ -345,6 +346,7 @@ def predict(
                     "pred_id": int(pred_id),
                     "pred_label": ID2LABEL[int(pred_id)],
                     "confidence": float(conf),
+                    "probs": [float(p) for p in prob_vec],
                 }
             )
     return results

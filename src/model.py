@@ -89,7 +89,12 @@ class BioBERTForPubMedQA(nn.Module):
             token_type_ids=token_type_ids,
         )
 
-        cls_output = self.dropout(outputs.last_hidden_state[:, 0, :])
+        pooled = (
+            outputs.pooler_output
+            if getattr(outputs, "pooler_output", None) is not None
+            else outputs.last_hidden_state[:, 0, :]
+        )
+        cls_output = self.dropout(pooled)
         logits = self.classifier(cls_output)
 
         total_loss: Optional[torch.Tensor] = None

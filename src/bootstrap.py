@@ -1,9 +1,9 @@
 """
 src/bootstrap.py - Sinh nhan gia cho PQA-U theo Bootstrapping 3 buoc (Jin et al., Muc 4.3):
-  1. Huan luyen BioBERT tren PQA-A o che do reasoning-free (Question, Long Answer) -> theta_B1
-  2. Fine-tune tiep tren PQA-L o che do reasoning-free -> theta_B2
+  1. Huan luyen BioBERT tren PQA-A o che do reasoning-free (Question, Long Answer) -> theta_B1 (Eq. 2)
+  2. Fine-tune tiep tren PQA-L o che do reasoning-free -> theta_B2 (Eq. 3)
   3. Suy luan tren PQA-U bang theta_B2 va chon tap con co do tu tin cao nhat
-     giu nguyen ty le nhan PQA-L (55.2% yes, 33.8% no, 11.0% maybe).
+     giu nguyen ty le nhan PQA-L (55.2% yes, 33.8% no, 11.0% maybe) (Eq. 4).
 """
 
 import argparse
@@ -67,8 +67,9 @@ def _run_reasoning_free_stage(
     val_path: Optional[Path] = None,
     max_train_samples: Optional[int] = None,
     max_val_samples: Optional[int] = None,
+    num_workers: int = 0,
 ) -> None:
-    """Chay 1 buoc huan luyen reasoning-free bang vong lap fit_stage dung chung."""
+    """Chay 1 buoc huan luyen reasoning-free (beta=0) bang vong lap fit_stage dung chung."""
     train_loader, val_loader = build_train_val_dataloaders(
         train_data=train_path,
         tokenizer=tokenizer,
@@ -78,6 +79,7 @@ def _run_reasoning_free_stage(
         max_train_samples=max_train_samples,
         max_val_samples=max_val_samples,
         pin_memory=(device.type == "cuda"),
+        num_workers=num_workers,
     )
     logger.info(f"[{stage_name}] Huan luyen tren {len(train_loader.dataset)} mau ({epochs} epoch)...")
     fit_stage(
@@ -192,20 +194,22 @@ def run_bootstrapping(
     lr: float = 2e-5,
     warmup_ratio: float = 0.1,
     epochs_pqaa: int = 1,
-    epochs_pqal: int = 3,
+    epochs_pqal: int = 10,
     min_confidence: float = 0.0,
     max_pseudo_samples: Optional[int] = None,
+    num_workers: int = 0,
     dry_run: bool = False,
     seed: int = 42,
     tokenizer: Optional[Any] = None,
     device: Optional[torch.device] = None,
     logger: Optional[logging.Logger] = None,
 ) -> Path:
-    """Thuc thi pipeline Bootstrapping 3 buoc va luu tap PQA-U da gan nhan gia."""
+    """Thuc thi pipeline Bootstrapping 3 buoc (beta=0) va luu tap PQA-U da gan nhan gia."""
     normalize_path(pretrained_path, name="pretrained_path")
     require_int(fold, "fold", min_value=0)
     require_int(epochs_pqaa, "epochs_pqaa", min_value=1)
     require_int(epochs_pqal, "epochs_pqal", min_value=1)
+    require_int(num_workers, "num_workers", min_value=0)
     min_confidence = require_float(min_confidence, "min_confidence", min_value=0.0, max_value=1.0)
     if max_pseudo_samples is not None:
         require_int(max_pseudo_samples, "max_pseudo_samples", min_value=1)
@@ -228,17 +232,18 @@ def run_bootstrapping(
     set_seed(seed)
     tok = tokenizer or AutoTokenizer.from_pretrained(pretrained_path)
 
-    log.info("=== BAT DAU QUY TRINH BOOTSTRAPPING (REASONING-FREE) ===")
+    log.info("=== BAT DAU QUY TRINH BOOTSTRAPPING (REASONING-FREE, beta=0) ===")
     model: Optional[BioBERTForPubMedQA] = None
     try:
         model = BioBERTForPubMedQA(pretrained_model_path=pretrained_path, num_labels=3).to(
             resolved_device
         )
 
-        # Buoc 1: Train theta_B1 tren PQA-A (Eq. 2)
+        # Buoc 1: Train theta_B1 tren PQA-A (Eq. 2, danh gia tren pqaa_dev_set theo Bang 7)
         _run_reasoning_free_stage(
             model=model,
             train_path=data_root / "pqaa_train_set.json",
+            val_path=data_root / "pqaa_dev_set.json",
             tokenizer=tok,
             epochs=1 if dry_run else epochs_pqaa,
             train_cfg=cfg,
@@ -246,9 +251,11 @@ def run_bootstrapping(
             logger=log,
             stage_name="Buoc 1/3 (theta_B1 PQA-A)",
             max_train_samples=500 if dry_run else None,
+            max_val_samples=50 if dry_run else None,
+            num_workers=num_workers,
         )
 
-        # Buoc 2: Fine-tune theta_B2 tren PQA-L (Eq. 3)
+        # Buoc 2: Fine-tune theta_B2 tren PQA-L (Eq. 3, khoi phuc epoch val tot nhat theo Bang 7)
         _run_reasoning_free_stage(
             model=model,
             train_path=data_root / f"pqal_fold{fold}" / "train_set.json",
@@ -261,9 +268,10 @@ def run_bootstrapping(
             stage_name="Buoc 2/3 (theta_B2 PQA-L)",
             max_train_samples=100 if dry_run else None,
             max_val_samples=20 if dry_run else None,
+            num_workers=num_workers,
         )
 
-        # Buoc 3: Suy luan tren PQA-U va chon loc nhan gia can bang (Eq. 4)
+        # Buoc 3: Suy luan tren PQA-U va chon loc nhan gia can bang theo ty le PQA-L (Eq. 4)
         log.info("[Buoc 3/3] Dang doc du lieu PQA-U va suy luan theo batch...")
         ori_pqau = load_pubmedqa_raw_data(data_root / "ori_pqau.json")
         u_subset = dict(islice(ori_pqau.items(), 500)) if dry_run else ori_pqau
@@ -276,6 +284,7 @@ def run_bootstrapping(
             u_dataset,
             batch_size=max(cfg.batch_size * 2, 8),
             shuffle=False,
+            num_workers=num_workers,
             pin_memory=(resolved_device.type == "cuda"),
         )
         _, amp_dtype, _ = get_amp_config(resolved_device)
@@ -320,9 +329,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--lr", type=float, default=2e-5)
     parser.add_argument("--warmup_ratio", type=float, default=0.1)
     parser.add_argument("--epochs_pqaa", type=int, default=1)
-    parser.add_argument("--epochs_pqal", type=int, default=3)
+    parser.add_argument("--epochs_pqal", type=int, default=10)
     parser.add_argument("--min_confidence", type=float, default=0.0)
     parser.add_argument("--max_pseudo_samples", type=int, default=None)
+    parser.add_argument("--num_workers", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--dry_run", action="store_true", help="Chay thu nhanh voi tap mau nho")
     return parser.parse_args()
@@ -345,6 +355,7 @@ if __name__ == "__main__":
         epochs_pqal=cli_args.epochs_pqal,
         min_confidence=cli_args.min_confidence,
         max_pseudo_samples=cli_args.max_pseudo_samples,
+        num_workers=cli_args.num_workers,
         dry_run=cli_args.dry_run,
         seed=cli_args.seed,
     )
